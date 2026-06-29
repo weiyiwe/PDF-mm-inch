@@ -3,7 +3,10 @@ from __future__ import annotations
 import ctypes
 import os
 from pathlib import Path
+import queue
 import sys
+import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
@@ -74,8 +77,11 @@ class InchConverterApp(ctk.CTk):
         self.page_sizes: list[tuple[float, float]] | None = None
         self.analyzed_path: Path | None = None
         self.toast: ctk.CTkFrame | None = None
+        self.worker_queue: queue.Queue[tuple[str, object]] = queue.Queue()
+        self.worker_running = False
         self._set_window_icon()
         self._build_ui()
+        self.after(120, self._poll_worker_queue)
 
     def _set_window_icon(self) -> None:
         icon = resource_path("assets/pdf-inch-converter-icon.ico")
@@ -359,36 +365,25 @@ class InchConverterApp(ctk.CTk):
         if not raw_path:
             messagebox.showwarning("Missing PDF", "Please choose a PDF drawing first.")
             return
+        if self.worker_running:
+            return
 
         pdf_path = Path(raw_path)
+        file_size_mb = pdf_path.stat().st_size / (1024 * 1024) if pdf_path.exists() else 0
+        self.worker_running = True
         self.analyze_button.configure(state="disabled", text="Analyzing...")
         self.generate_button.configure(state="disabled")
         self.status.set("Analyzing")
-        self.detail.set("Identifying dimension candidates and conversion regions.")
-        self.update_idletasks()
-
-        try:
-            self.analysis, self.page_sizes = analyze_pdf(pdf_path)
-        except Exception as exc:
-            self.analysis = None
-            self.page_sizes = None
-            self.analyzed_path = None
-            self.status.set("Analysis failed")
-            self.detail.set("No conversion regions were saved.")
-            self.analyze_button.configure(state="normal", text="Analyze PDF")
-            messagebox.showerror("Analysis failed", str(exc))
-            return
-
-        self.analyzed_path = pdf_path
-        self.status.set(f"{self.analysis.converted_count} labels ready")
-        self.detail.set(f"{self.analysis.excluded_count} candidates excluded.")
-        self.analyze_button.configure(state="normal", text="Analyze PDF")
-        self.generate_button.configure(state="normal")
+        self.detail.set("Parsing in background. You can leave this window open.")
         self._set_log(
-            "Analysis complete.\n\n"
-            f"{self.analysis.summary()}\n\n"
-            "Generate uses this analyzed conversion region. Re-run Analyze PDF after choosing another file."
+            "Analysis started.\n\n"
+            f"File: {pdf_path}\n"
+            f"Size: {file_size_mb:.1f} MB\n"
+            "Progress will appear here page by page.\n"
         )
+
+        thread = threading.Thread(target=self._analyze_worker, args=(pdf_path,), daemon=True)
+        thread.start()
 
     def generate(self) -> None:
         raw_path = self.input_path.get().strip()
@@ -398,32 +393,126 @@ class InchConverterApp(ctk.CTk):
         if self.analysis is None or self.page_sizes is None or self.analyzed_path != Path(raw_path):
             messagebox.showwarning("Analyze first", ANALYZE_FIRST_HINT)
             return
+        if self.worker_running:
+            return
 
+        self.worker_running = True
         self.generate_button.configure(state="disabled", text="Generating...")
         self.analyze_button.configure(state="disabled")
         self.status.set("Converting")
-        self.detail.set("Please wait while the PDF is processed.")
-        self.update_idletasks()
+        self.detail.set("Generating in background. Large PDFs may take a few minutes.")
+        self._set_log(
+            "Generation started.\n\n"
+            f"File: {raw_path}\n"
+            f"Source unit: {self._source_unit_label()}\n"
+            "Please keep this window open.\n"
+        )
+        thread = threading.Thread(
+            target=self._generate_worker,
+            args=(Path(raw_path), self.analysis, self.page_sizes, self._source_unit(), self._source_unit_label()),
+            daemon=True,
+        )
+        thread.start()
 
+    def _analyze_worker(self, pdf_path: Path) -> None:
+        start = time.time()
         try:
-            result = convert_pdf(
-                Path(raw_path),
-                analysis=self.analysis,
-                page_sizes=self.page_sizes,
-                source_unit=self._source_unit(),
+            analysis, page_sizes = analyze_pdf(
+                pdf_path,
+                progress_callback=lambda page, total: self.worker_queue.put(("analyze_progress", (page, total))),
             )
         except Exception as exc:
-            self.status.set("Conversion failed")
-            self.detail.set("No output was created.")
-            self.generate_button.configure(state="normal", text="Generate inch PDF")
-            self.analyze_button.configure(state="normal")
-            messagebox.showerror("Conversion failed", str(exc))
+            self.worker_queue.put(("analyze_error", (pdf_path, str(exc))))
             return
+        self.worker_queue.put(("analyze_success", (pdf_path, analysis, page_sizes, time.time() - start)))
 
+    def _generate_worker(
+        self,
+        pdf_path: Path,
+        analysis: DimensionAnalysis,
+        page_sizes: list[tuple[float, float]],
+        source_unit: str,
+        source_unit_label: str,
+    ) -> None:
+        start = time.time()
+        try:
+            result = convert_pdf(
+                pdf_path,
+                analysis=analysis,
+                page_sizes=page_sizes,
+                source_unit=source_unit,
+            )
+        except Exception as exc:
+            self.worker_queue.put(("generate_error", (pdf_path, str(exc))))
+            return
+        self.worker_queue.put(("generate_success", (result, source_unit_label, time.time() - start)))
+
+    def _poll_worker_queue(self) -> None:
+        try:
+            while True:
+                kind, payload = self.worker_queue.get_nowait()
+                if kind == "analyze_progress":
+                    page, total = payload
+                    self.status.set(f"Analyzing {page}/{total}")
+                    self.detail.set("Reading PDF text layer.")
+                    self._append_log(f"\nPage {page}/{total} parsed.")
+                elif kind == "analyze_success":
+                    pdf_path, analysis, page_sizes, elapsed = payload
+                    self._finish_analysis_success(pdf_path, analysis, page_sizes, elapsed)
+                elif kind == "analyze_error":
+                    pdf_path, message = payload
+                    self._finish_analysis_error(pdf_path, message)
+                elif kind == "generate_success":
+                    result, source_unit_label, elapsed = payload
+                    self._finish_generation_success(result, source_unit_label, elapsed)
+                elif kind == "generate_error":
+                    pdf_path, message = payload
+                    self._finish_generation_error(pdf_path, message)
+        except queue.Empty:
+            pass
+        self.after(120, self._poll_worker_queue)
+
+    def _finish_analysis_success(
+        self,
+        pdf_path: Path,
+        analysis: DimensionAnalysis,
+        page_sizes: list[tuple[float, float]],
+        elapsed: float,
+    ) -> None:
+        self.worker_running = False
+        self.analysis = analysis
+        self.page_sizes = page_sizes
+        self.analyzed_path = pdf_path
+        self.status.set(f"{analysis.converted_count} labels ready")
+        self.detail.set(f"{analysis.excluded_count} candidates excluded. Parsed in {elapsed:.1f}s.")
+        self.analyze_button.configure(state="normal", text="Analyze PDF")
+        if self.input_path.get().strip() == str(pdf_path):
+            self.generate_button.configure(state="normal")
+        self._set_log(
+            "Analysis complete.\n\n"
+            f"Time: {elapsed:.1f}s\n"
+            f"{analysis.summary()}\n\n"
+            "Generate uses this analyzed conversion region. Re-run Analyze PDF after choosing another file."
+        )
+
+    def _finish_analysis_error(self, pdf_path: Path, message: str) -> None:
+        self.worker_running = False
+        self.analysis = None
+        self.page_sizes = None
+        self.analyzed_path = None
+        self.status.set("Analysis failed")
+        self.detail.set("No conversion regions were saved.")
+        self.analyze_button.configure(state="normal", text="Analyze PDF")
+        self.generate_button.configure(state="disabled")
+        self._append_log(f"\n\nAnalysis failed:\n{message}\n")
+        messagebox.showerror("Analysis failed", message)
+
+    def _finish_generation_success(self, result: object, source_unit_label: str, elapsed: float) -> None:
+        self.worker_running = False
         self.output_pdf = result.output_pdf
         self.log_path = result.log_path
         self.status.set(f"{result.converted_count} labels converted")
-        self.detail.set("Output is ready.")
+        self.detail.set(f"Output is ready. Generated in {elapsed:.1f}s.")
         self.output_path.set(str(result.output_pdf))
         self.open_pdf_button.configure(state="normal")
         self.open_folder_button.configure(state="normal")
@@ -435,10 +524,20 @@ class InchConverterApp(ctk.CTk):
             f"{result.output_pdf}\n\n"
             "Conversion log:\n"
             f"{result.log_path}\n\n"
-            f"Source unit: {self._source_unit_label()}\n"
+            f"Source unit: {source_unit_label}\n"
             f"Converted labels: {result.converted_count}\n"
+            f"Time: {elapsed:.1f}s\n"
         )
         self._show_toast(success_message)
+
+    def _finish_generation_error(self, pdf_path: Path, message: str) -> None:
+        self.worker_running = False
+        self.status.set("Conversion failed")
+        self.detail.set("No output was created.")
+        self.generate_button.configure(state="normal", text="Generate inch PDF")
+        self.analyze_button.configure(state="normal")
+        self._append_log(f"\n\nGeneration failed:\n{message}\n")
+        messagebox.showerror("Conversion failed", message)
 
     def open_output_pdf(self) -> None:
         if not self.output_pdf or not self.output_pdf.exists():

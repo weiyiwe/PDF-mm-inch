@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 import pdfplumber
 
@@ -57,10 +57,14 @@ def extract_dimension_labels(pdf_path: Path) -> tuple[list[DimensionLabel], list
     return analysis.convertible_labels, page_sizes
 
 
-def analyze_pdf(pdf_path: Path) -> tuple[DimensionAnalysis, list[tuple[float, float]]]:
+def analyze_pdf(
+    pdf_path: Path,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> tuple[DimensionAnalysis, list[tuple[float, float]]]:
     labels: list[DimensionLabel] = []
     page_sizes: list[tuple[float, float]] = []
     with pdfplumber.open(str(pdf_path)) as pdf:
+        total_pages = len(pdf.pages)
         for index, page in enumerate(pdf.pages, start=1):
             page_sizes.append((float(page.width), float(page.height)))
             words = page.extract_words(
@@ -70,4 +74,6 @@ def analyze_pdf(pdf_path: Path) -> tuple[DimensionAnalysis, list[tuple[float, fl
                 use_text_flow=False,
             )
             labels.extend(raw_labels_from_words(words, page=index))
+            if progress_callback is not None:
+                progress_callback(index, total_pages)
     return analyze_labels(labels, page_sizes), page_sizes

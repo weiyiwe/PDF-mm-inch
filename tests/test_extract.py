@@ -1,6 +1,11 @@
 import unittest
+from pathlib import Path
+import tempfile
 
-from pdf_inch_converter.extract import labels_from_words, raw_labels_from_words
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+from pdf_inch_converter.extract import analyze_pdf, labels_from_words, raw_labels_from_words
 
 
 class ExtractTests(unittest.TestCase):
@@ -34,6 +39,21 @@ class ExtractTests(unittest.TestCase):
         labels = raw_labels_from_words(words, page=1)
 
         self.assertEqual([label.normalized_text for label in labels], ["530", "2026"])
+
+    def test_analyze_pdf_reports_page_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / "multi-page.pdf"
+            c = canvas.Canvas(str(pdf_path), pagesize=A4)
+            for value in ["100", "200", "300"]:
+                c.drawString(100, 500, value)
+                c.showPage()
+            c.save()
+
+            progress: list[tuple[int, int]] = []
+
+            analyze_pdf(pdf_path, progress_callback=lambda page, total: progress.append((page, total)))
+
+            self.assertEqual(progress, [(1, 3), (2, 3), (3, 3)])
 
 
 if __name__ == "__main__":
