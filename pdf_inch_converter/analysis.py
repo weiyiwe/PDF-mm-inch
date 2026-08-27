@@ -60,7 +60,7 @@ def analyze_labels(
     for label in raw_labels:
         normalized = label.normalized_text
         normalized_label = DimensionLabel(
-            normalized,
+            label.text,
             label.x0,
             label.top,
             label.x1,

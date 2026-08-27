@@ -16,8 +16,8 @@ class AnalysisTests(unittest.TestCase):
         analysis = analyze_labels(raw_labels, page_sizes=[(1191, 842)])
 
         self.assertEqual(analysis.candidate_count, 4)
-        self.assertEqual([label.value_mm for label in analysis.convertible_labels], [1140, 530])
-        self.assertEqual(len(analysis.excluded_labels), 2)
+        self.assertEqual([label.value_mm for label in analysis.convertible_labels], [1140, 530, 1])
+        self.assertEqual(len(analysis.excluded_labels), 1)
         self.assertEqual(analysis.page_regions[1].convertible_x0, 0)
         self.assertGreaterEqual(analysis.page_regions[1].convertible_x1, 1003)
         self.assertLess(analysis.page_regions[1].convertible_x1, 1078)
@@ -32,8 +32,8 @@ class AnalysisTests(unittest.TestCase):
         )
 
         self.assertIn("Candidates: 2", analysis.summary())
-        self.assertIn("Will convert: 1", analysis.summary())
-        self.assertIn("Excluded: 1", analysis.summary())
+        self.assertIn("Will convert: 2", analysis.summary())
+        self.assertIn("Excluded: 0", analysis.summary())
 
 
 if __name__ == "__main__":

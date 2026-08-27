@@ -18,7 +18,7 @@ class ExtractTests(unittest.TestCase):
 
         labels = labels_from_words(words, page=1, page_width=842)
 
-        self.assertEqual([(label.text, label.rotated) for label in labels], [("1930", False), ("860", True)])
+        self.assertEqual([(label.value_mm, label.rotated) for label in labels], [(1930, False), (860, True)])
 
     def test_labels_from_words_marks_short_numbers_in_rotated_column(self):
         words = [
@@ -28,7 +28,7 @@ class ExtractTests(unittest.TestCase):
 
         labels = labels_from_words(words, page=1, page_width=842)
 
-        self.assertEqual([(label.text, label.rotated) for label in labels], [("75", True), ("385", True)])
+        self.assertEqual([(label.value_mm, label.rotated) for label in labels], [(75, True), (385, True)])
 
     def test_raw_labels_from_words_keeps_title_block_candidates_for_analysis(self):
         words = [
@@ -39,6 +39,28 @@ class ExtractTests(unittest.TestCase):
         labels = raw_labels_from_words(words, page=1)
 
         self.assertEqual([label.normalized_text for label in labels], ["530", "2026"])
+
+    def test_raw_labels_from_words_accepts_diameter_dimensions(self):
+        words = [
+            {"text": "\u2205500", "x0": 100, "top": 100, "x1": 145, "bottom": 112},
+        ]
+
+        labels = raw_labels_from_words(words, page=1)
+
+        self.assertEqual(labels[0].normalized_text, "500")
+        self.assertEqual(labels[0].value_mm, 500)
+
+    def test_raw_labels_from_words_merges_split_digit_words(self):
+        words = [
+            {"text": "3", "x0": 100, "top": 100, "x1": 110, "bottom": 112},
+            {"text": "0", "x0": 111, "top": 100, "x1": 121, "bottom": 112},
+        ]
+
+        labels = raw_labels_from_words(words, page=1)
+
+        self.assertEqual([label.normalized_text for label in labels], ["30"])
+        self.assertEqual(labels[0].x0, 100)
+        self.assertEqual(labels[0].x1, 121)
 
     def test_analyze_pdf_reports_page_progress(self):
         with tempfile.TemporaryDirectory() as tmp:

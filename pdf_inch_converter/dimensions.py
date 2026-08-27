@@ -3,6 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+DIAMETER_PREFIXES = "\u00d8\u00f8\u03a6\u03c6\u2205\u2300"
+
+
 @dataclass(frozen=True)
 class DimensionLabel:
     text: str
@@ -19,7 +22,7 @@ class DimensionLabel:
 
     @property
     def value_mm(self) -> int:
-        return int(self.text)
+        return int(self.normalized_text)
 
     @property
     def width(self) -> float:
@@ -32,19 +35,15 @@ class DimensionLabel:
 
 def normalize_numeric_text(text: str, rotated: bool = False) -> str:
     clean = text.strip()
+    clean = clean.lstrip(DIAMETER_PREFIXES).strip()
     if rotated and clean.isdigit():
         return clean[::-1]
     return clean
 
 
 def is_dimension_text(text: str) -> bool:
-    clean = text.strip()
-    if not clean.isdigit():
-        return False
-    if len(clean) > 4:
-        return False
-    value = int(clean)
-    return 20 <= value <= 3000
+    clean = normalize_numeric_text(text)
+    return clean.isdigit()
 
 
 def filter_dimension_labels(
@@ -69,7 +68,7 @@ def filter_dimension_labels(
         seen.add(key)
         kept.append(
             DimensionLabel(
-                normalized,
+                label.text,
                 label.x0,
                 label.top,
                 label.x1,

@@ -455,7 +455,8 @@ class InchConverterApp(ctk.CTk):
                     page, total = payload
                     self.status.set(f"Analyzing {page}/{total}")
                     self.detail.set("Reading PDF text layer.")
-                    self._append_log(f"\nPage {page}/{total} parsed.")
+                    if page == 1 or page == total or page % 5 == 0:
+                        self._append_log(f"\nPage {page}/{total} parsed.")
                 elif kind == "analyze_success":
                     pdf_path, analysis, page_sizes, elapsed = payload
                     self._finish_analysis_success(pdf_path, analysis, page_sizes, elapsed)
